@@ -3,6 +3,7 @@ import 'server-only';
 import { db } from '@/lib/db/pool';
 import type {
   CreateTransactionInput,
+  GetTransactionsInput,
   Transaction,
   TransactionStatus,
   TransactionType,
@@ -175,6 +176,99 @@ export async function createTransaction(input: CreateTransactionInput): Promise<
     }
 
     throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function getTransactions(input: GetTransactionsInput): Promise<Transaction[]> {
+  if (!input.workspaceId?.trim()) {
+    throw new Error('Workspace ID is required');
+  }
+
+  if (input.accountId !== undefined && !input.accountId.trim()) {
+    throw new Error('Account ID is required');
+  }
+
+  if (input.categoryId !== undefined && !input.categoryId.trim()) {
+    throw new Error('Category ID is required');
+  }
+
+  if (input.status !== undefined && !TRANSACTION_STATUSES.includes(input.status)) {
+    throw new Error('Invalid transaction status');
+  }
+
+  if (input.fromEffectiveDate !== undefined && !isValidDate(input.fromEffectiveDate)) {
+    throw new Error('Invalid start date');
+  }
+
+  if (input.toEffectiveDate !== undefined && !isValidDate(input.toEffectiveDate)) {
+    throw new Error('Invalid end date');
+  }
+
+  if (
+    input.fromEffectiveDate !== undefined &&
+    input.toEffectiveDate !== undefined &&
+    input.fromEffectiveDate > input.toEffectiveDate
+  ) {
+    throw new Error('Start date must not be after end date');
+  }
+
+  const conditions = ['workspace_id = $1'];
+  const values: unknown[] = [input.workspaceId];
+
+  function addFilter(condition: string, value: unknown): void {
+    values.push(value);
+    conditions.push(condition.replace('?', `$${values.length}`));
+  }
+
+  if (input.accountId !== undefined) {
+    addFilter('account_id = ?', input.accountId);
+  }
+
+  if (input.categoryId !== undefined) {
+    addFilter('category_id = ?', input.categoryId);
+  }
+
+  if (input.status !== undefined) {
+    addFilter('status = ?', input.status);
+  }
+
+  if (input.fromEffectiveDate !== undefined) {
+    addFilter('effective_date >= ?', input.fromEffectiveDate);
+  }
+
+  if (input.toEffectiveDate !== undefined) {
+    addFilter('effective_date <= ?', input.toEffectiveDate);
+  }
+
+  const client = await db.connect();
+
+  try {
+    const result = await client.query<Transaction>(
+      `
+        SELECT
+          id,
+          workspace_id AS "workspaceId",
+          account_id AS "accountId",
+          category_id AS "categoryId",
+          title,
+          amount,
+          type,
+          transaction_date AS "transactionDate",
+          effective_date AS "effectiveDate",
+          status,
+          notes,
+          created_at AS "createdAt",
+          updated_at AS "updatedAt"
+        FROM transactions
+        WHERE ${conditions.join(' AND ')}
+        ORDER BY effective_date DESC, created_at DESC
+      `,
+      values,
+    );
+
+    return result.rows;
   } finally {
     client.release();
   }

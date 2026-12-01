@@ -30,3 +30,12 @@ export interface CreateTransactionInput {
   status?: TransactionStatus;
   notes?: string | null;
 }
+
+export interface GetTransactionsInput {
+  workspaceId: string;
+  accountId?: string;
+  categoryId?: string;
+  status?: TransactionStatus;
+  fromEffectiveDate?: string;
+  toEffectiveDate?: string;
+}

@@ -10,7 +10,7 @@ vi.mock('@/lib/db/pool', () => ({
   },
 }));
 
-import { createTransaction } from './transactionService';
+import { createTransaction, getTransactions } from './transactionService';
 
 describe('createTransaction', () => {
   const queryMock = vi.fn();
@@ -290,6 +290,195 @@ describe('createTransaction', () => {
     connectMock.mockRejectedValueOnce(new Error('Connection failed'));
 
     await expect(createTransaction(baseInput)).rejects.toThrow('Connection failed');
+
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('getTransactions', () => {
+  const queryMock = vi.fn();
+  const releaseMock = vi.fn();
+
+  const baseInput = {
+    workspaceId: 'workspace-123',
+  };
+
+  const transactions = [
+    {
+      id: 'transaction-123',
+      workspaceId: 'workspace-123',
+      accountId: 'account-123',
+      categoryId: 'category-123',
+      title: 'Miete',
+      amount: '850.00',
+      type: 'EXPENSE',
+      transactionDate: '2026-11-01',
+      effectiveDate: '2026-11-01',
+      status: 'BOOKED',
+      notes: null,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    },
+  ];
+
+  beforeEach(() => {
+    connectMock.mockReset();
+    queryMock.mockReset();
+    releaseMock.mockReset();
+
+    connectMock.mockResolvedValue({
+      query: queryMock,
+      release: releaseMock,
+    });
+  });
+
+  it('returns transactions for a workspace', async () => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    const result = await getTransactions(baseInput);
+
+    expect(result).toEqual(transactions);
+    expect(queryMock).toHaveBeenCalledOnce();
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('WHERE workspace_id = $1'), [
+      'workspace-123',
+    ]);
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('returns an empty array when no transactions exist', async () => {
+    queryMock.mockResolvedValueOnce({ rows: [] });
+
+    const result = await getTransactions(baseInput);
+
+    expect(result).toEqual([]);
+  });
+
+  it('filters by account', async () => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    await getTransactions({
+      ...baseInput,
+      accountId: 'account-123',
+    });
+
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('account_id = $2'), [
+      'workspace-123',
+      'account-123',
+    ]);
+  });
+
+  it('filters by category', async () => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    await getTransactions({
+      ...baseInput,
+      categoryId: 'category-123',
+    });
+
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('category_id = $2'), [
+      'workspace-123',
+      'category-123',
+    ]);
+  });
+
+  it.each(['PLANNED', 'BOOKED', 'CANCELLED'] as const)('filters by status %s', async (status) => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    await getTransactions({
+      ...baseInput,
+      status,
+    });
+
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('status = $2'), [
+      'workspace-123',
+      status,
+    ]);
+  });
+
+  it('filters by effective date range inclusively', async () => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    await getTransactions({
+      ...baseInput,
+      fromEffectiveDate: '2026-11-01',
+      toEffectiveDate: '2026-11-30',
+    });
+
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.stringContaining('effective_date >= $2'),
+      expect.arrayContaining(['workspace-123', '2026-11-01', '2026-11-30']),
+    );
+
+    const [sql] = queryMock.mock.calls[0];
+
+    expect(sql).toContain('effective_date <= $3');
+  });
+
+  it('combines multiple filters', async () => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    await getTransactions({
+      workspaceId: 'workspace-123',
+      accountId: 'account-123',
+      categoryId: 'category-123',
+      status: 'BOOKED',
+    });
+
+    expect(queryMock).toHaveBeenCalledWith(expect.any(String), [
+      'workspace-123',
+      'account-123',
+      'category-123',
+      'BOOKED',
+    ]);
+  });
+
+  it('sorts transactions by effective date descending', async () => {
+    queryMock.mockResolvedValueOnce({ rows: transactions });
+
+    await getTransactions(baseInput);
+
+    const [sql] = queryMock.mock.calls[0];
+
+    expect(sql).toMatch(/ORDER BY effective_date DESC/i);
+  });
+
+  it.each([
+    ['empty workspace ID', { workspaceId: '' }],
+    ['empty account ID', { accountId: '' }],
+    ['empty category ID', { categoryId: '' }],
+    ['invalid status', { status: 'INVALID' }],
+    ['invalid start date', { fromEffectiveDate: '2026-02-30' }],
+    ['invalid end date', { toEffectiveDate: '01.11.2026' }],
+    [
+      'start date after end date',
+      {
+        fromEffectiveDate: '2026-11-30',
+        toEffectiveDate: '2026-11-01',
+      },
+    ],
+  ])('rejects %s', async (_description, overrides) => {
+    await expect(
+      getTransactions({
+        ...baseInput,
+        ...overrides,
+      } as Parameters<typeof getTransactions>[0]),
+    ).rejects.toThrow();
+
+    expect(connectMock).not.toHaveBeenCalled();
+  });
+
+  it('releases the connection when a query fails', async () => {
+    queryMock.mockRejectedValueOnce(new Error('Database query failed'));
+
+    await expect(getTransactions(baseInput)).rejects.toThrow('Database query failed');
+
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not release a connection when connecting fails', async () => {
+    connectMock.mockRejectedValueOnce(new Error('Connection failed'));
+
+    await expect(getTransactions(baseInput)).rejects.toThrow('Connection failed');
 
     expect(releaseMock).not.toHaveBeenCalled();
   });
