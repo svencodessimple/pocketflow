@@ -10,7 +10,7 @@ vi.mock('@/lib/db/pool', () => ({
   },
 }));
 
-import { createTransaction, getTransactions } from './transactionService';
+import { createTransaction, getTransactions, updateTransaction } from './transactionService';
 
 describe('createTransaction', () => {
   const queryMock = vi.fn();
@@ -479,6 +479,312 @@ describe('getTransactions', () => {
     connectMock.mockRejectedValueOnce(new Error('Connection failed'));
 
     await expect(getTransactions(baseInput)).rejects.toThrow('Connection failed');
+
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('updateTransaction', () => {
+  const queryMock = vi.fn();
+  const releaseMock = vi.fn();
+
+  const baseInput = {
+    transactionId: 'transaction-123',
+    workspaceId: 'workspace-123',
+  };
+
+  const transaction = {
+    id: 'transaction-123',
+    workspaceId: 'workspace-123',
+    accountId: 'account-123',
+    categoryId: null,
+    title: 'Miete',
+    amount: '850.00',
+    type: 'EXPENSE',
+    transactionDate: '2026-11-01',
+    effectiveDate: '2026-11-01',
+    status: 'PLANNED',
+    notes: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+
+  beforeEach(() => {
+    connectMock.mockReset();
+    queryMock.mockReset();
+    releaseMock.mockReset();
+
+    connectMock.mockResolvedValue({
+      query: queryMock,
+      release: releaseMock,
+    });
+  });
+
+  it('updates the transaction status', async () => {
+    const updated = { ...transaction, status: 'BOOKED' };
+
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockResolvedValueOnce({ rows: [updated] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await updateTransaction({
+      ...baseInput,
+      status: 'BOOKED',
+    });
+
+    expect(result).toEqual(updated);
+    expect(queryMock).toHaveBeenNthCalledWith(1, 'BEGIN');
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('FOR UPDATE'), [
+      'transaction-123',
+      'workspace-123',
+    ]);
+    expect(queryMock).toHaveBeenCalledWith(
+      expect.stringContaining('UPDATE transactions'),
+      expect.any(Array),
+    );
+    expect(queryMock).toHaveBeenLastCalledWith('COMMIT');
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('updates only the provided fields', async () => {
+    const updated = { ...transaction, title: 'Neue Miete' };
+
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockResolvedValueOnce({ rows: [updated] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await updateTransaction({
+      ...baseInput,
+      title: 'Neue Miete',
+    });
+
+    expect(result.title).toBe('Neue Miete');
+
+    const [sql, values] = queryMock.mock.calls[2];
+
+    expect(sql).toContain('title =');
+    expect(sql).not.toContain('amount =');
+    expect(values).toContain('Neue Miete');
+  });
+
+  it('allows clearing the category and notes', async () => {
+    const existing = {
+      ...transaction,
+      categoryId: 'category-123',
+      notes: 'Alte Notiz',
+    };
+
+    const updated = {
+      ...existing,
+      categoryId: null,
+      notes: null,
+    };
+
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [existing] })
+      .mockResolvedValueOnce({ rows: [updated] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await updateTransaction({
+      ...baseInput,
+      categoryId: null,
+      notes: null,
+    });
+
+    expect(result.categoryId).toBeNull();
+    expect(result.notes).toBeNull();
+  });
+
+  it('updates the account after validating it', async () => {
+    const updated = { ...transaction, accountId: 'account-456' };
+
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'account-456', isActive: true }],
+      })
+      .mockResolvedValueOnce({ rows: [updated] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await updateTransaction({
+      ...baseInput,
+      accountId: 'account-456',
+    });
+
+    expect(result.accountId).toBe('account-456');
+  });
+
+  it('rejects an inactive account', async () => {
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockResolvedValueOnce({
+        rows: [{ id: 'account-456', isActive: false }],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        accountId: 'account-456',
+      }),
+    ).rejects.toThrow();
+
+    expect(queryMock).toHaveBeenCalledWith('ROLLBACK');
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('rejects a transaction that does not exist in the workspace', async () => {
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        status: 'BOOKED',
+      }),
+    ).rejects.toThrow();
+
+    expect(queryMock).toHaveBeenCalledWith('ROLLBACK');
+  });
+
+  it('rejects an empty update', async () => {
+    await expect(updateTransaction(baseInput)).rejects.toThrow(
+      'At least one field must be provided',
+    );
+
+    expect(connectMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves the effective date when only the transaction date changes', async () => {
+    const updated = {
+      ...transaction,
+      transactionDate: '2026-11-05',
+    };
+
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockResolvedValueOnce({ rows: [updated] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    const result = await updateTransaction({
+      ...baseInput,
+      transactionDate: '2026-11-05',
+    });
+
+    expect(result.transactionDate).toBe('2026-11-05');
+    expect(result.effectiveDate).toBe('2026-11-01');
+
+    const [sql] = queryMock.mock.calls[2];
+
+    expect(sql).toContain('transaction_date =');
+    expect(sql).not.toContain('effective_date =');
+  });
+
+  it('rejects a category that does not match the updated transaction type', async () => {
+    const existing = {
+      ...transaction,
+      categoryId: 'category-123',
+    };
+
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [existing] })
+      .mockResolvedValueOnce({
+        rows: [
+          {
+            id: 'category-123',
+            type: 'EXPENSE',
+            isActive: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        type: 'INCOME',
+      }),
+    ).rejects.toThrow();
+
+    expect(queryMock).toHaveBeenCalledWith('ROLLBACK');
+  });
+
+  it('rejects a category from another workspace', async () => {
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        categoryId: 'foreign-category-123',
+      }),
+    ).rejects.toThrow();
+
+    expect(queryMock).toHaveBeenCalledWith('ROLLBACK');
+  });
+
+  it.each([
+    ['empty transaction ID', { transactionId: '' }],
+    ['empty workspace ID', { workspaceId: '' }],
+    ['empty title', { title: '   ' }],
+    ['invalid amount', { amount: 0 }],
+    ['amount with too many decimals', { amount: 1.155 }],
+    ['invalid type', { type: 'INVALID' }],
+    ['invalid status', { status: 'INVALID' }],
+    ['invalid transaction date', { transactionDate: '2026-02-30' }],
+    ['invalid effective date', { effectiveDate: '2026-02-30' }],
+  ])('rejects %s', async (_description, overrides) => {
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        ...overrides,
+      } as Parameters<typeof updateTransaction>[0]),
+    ).rejects.toThrow();
+
+    expect(connectMock).not.toHaveBeenCalled();
+  });
+
+  it('rolls back and rethrows database errors', async () => {
+    queryMock
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [transaction] })
+      .mockRejectedValueOnce(new Error('Database update failed'))
+      .mockResolvedValueOnce({ rows: [] });
+
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        title: 'Neue Miete',
+      }),
+    ).rejects.toThrow('Database update failed');
+
+    expect(queryMock).toHaveBeenCalledWith('ROLLBACK');
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not release a connection when connecting fails', async () => {
+    connectMock.mockRejectedValueOnce(new Error('Connection failed'));
+
+    await expect(
+      updateTransaction({
+        ...baseInput,
+        status: 'BOOKED',
+      }),
+    ).rejects.toThrow('Connection failed');
 
     expect(releaseMock).not.toHaveBeenCalled();
   });
