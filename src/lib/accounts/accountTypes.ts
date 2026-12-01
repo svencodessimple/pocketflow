@@ -24,3 +24,8 @@ export interface CreateAccountInput {
   billingDay?: number;
   billingAccountId?: string;
 }
+
+export interface GetAccountsInput {
+  workspaceId: string;
+  includeInactive?: boolean;
+}

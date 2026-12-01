@@ -1,7 +1,7 @@
 import 'server-only';
 
 import { db } from '@/lib/db/pool';
-import type { Account, AccountType, CreateAccountInput } from './accountTypes';
+import type { Account, AccountType, CreateAccountInput, GetAccountsInput } from './accountTypes';
 
 const ACCOUNT_TYPES: AccountType[] = ['GIRO', 'SAVINGS', 'CREDIT_CARD', 'CASH', 'OTHER'];
 
@@ -138,6 +138,43 @@ export async function createAccount(input: CreateAccountInput): Promise<Account>
     }
 
     throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function getAccounts(input: GetAccountsInput): Promise<Account[]> {
+  if (!input.workspaceId?.trim()) {
+    throw new Error('Workspace ID is required');
+  }
+
+  const client = await db.connect();
+
+  try {
+    const result = await client.query<Account>(
+      `
+        SELECT
+          id,
+          workspace_id AS "workspaceId",
+          name,
+          type,
+          opening_balance AS "openingBalance",
+          opening_balance_date AS "openingBalanceDate",
+          currency,
+          is_active AS "isActive",
+          billing_day AS "billingDay",
+          billing_account_id AS "billingAccountId",
+          created_at AS "createdAt",
+          updated_at AS "updatedAt"
+        FROM accounts
+        WHERE workspace_id = $1
+          ${input.includeInactive ? '' : 'AND is_active = TRUE'}
+        ORDER BY name ASC
+      `,
+      [input.workspaceId],
+    );
+
+    return result.rows;
   } finally {
     client.release();
   }

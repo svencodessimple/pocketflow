@@ -10,7 +10,7 @@ vi.mock('@/lib/db/pool', () => ({
   },
 }));
 
-import { createAccount } from './accountService';
+import { createAccount, getAccounts } from './accountService';
 
 describe('createAccount', () => {
   const queryMock = vi.fn();
@@ -293,6 +293,75 @@ describe('createAccount', () => {
     connectMock.mockRejectedValueOnce(new Error('Connection failed'));
 
     await expect(createAccount(baseInput)).rejects.toThrow('Connection failed');
+
+    expect(releaseMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('getAccounts', () => {
+  const queryMock = vi.fn();
+  const releaseMock = vi.fn();
+
+  beforeEach(() => {
+    connectMock.mockReset();
+    queryMock.mockReset();
+    releaseMock.mockReset();
+
+    connectMock.mockResolvedValue({
+      query: queryMock,
+      release: releaseMock,
+    });
+  });
+
+  it('returns active accounts for a workspace by default', async () => {
+    const accounts = [{ id: 'account-1', name: 'Girokonto', isActive: true }];
+    queryMock.mockResolvedValueOnce({ rows: accounts });
+
+    await expect(getAccounts({ workspaceId: 'workspace-1' })).resolves.toEqual(accounts);
+
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('workspace_id = $1'), [
+      'workspace-1',
+    ]);
+    expect(queryMock).toHaveBeenCalledWith(expect.stringContaining('is_active = TRUE'), [
+      'workspace-1',
+    ]);
+  });
+
+  it('includes inactive accounts when requested', async () => {
+    queryMock.mockResolvedValueOnce({ rows: [] });
+
+    await getAccounts({
+      workspaceId: 'workspace-1',
+      includeInactive: true,
+    });
+
+    expect(queryMock).toHaveBeenCalledWith(expect.not.stringContaining('is_active = TRUE'), [
+      'workspace-1',
+    ]);
+  });
+
+  it('returns an empty array when no accounts exist', async () => {
+    queryMock.mockResolvedValueOnce({ rows: [] });
+
+    await expect(getAccounts({ workspaceId: 'workspace-1' })).resolves.toEqual([]);
+  });
+
+  it('rejects an empty workspace ID', async () => {
+    await expect(getAccounts({ workspaceId: '' })).rejects.toThrow('Workspace ID is required');
+  });
+
+  it('releases the connection when a query fails', async () => {
+    queryMock.mockRejectedValueOnce(new Error('Database error'));
+
+    await expect(getAccounts({ workspaceId: 'workspace-1' })).rejects.toThrow('Database error');
+
+    expect(releaseMock).toHaveBeenCalledOnce();
+  });
+
+  it('does not release a connection when connecting fails', async () => {
+    connectMock.mockRejectedValueOnce(new Error('Connection error'));
+
+    await expect(getAccounts({ workspaceId: 'workspace-1' })).rejects.toThrow('Connection error');
 
     expect(releaseMock).not.toHaveBeenCalled();
   });
